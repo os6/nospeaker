@@ -32,8 +32,6 @@ One command. About a minute and a half. No speakers used.
 
 ## 02 / run it
 
-This fork adds a standalone `--touch` instrument mode. Build from this fork to use it; the original a90.com installer and upstream release below do not include the fork’s changes.
-
 `[ one line ]`
 
 ```sh
@@ -54,7 +52,7 @@ Needs Xcode or the Command Line Tools (`xcode-select --install`). Builds one pro
 and Intel Macs. Built with only the Command Line Tools, the Intel part needs macOS 13 or later.
 
 ```sh
-git clone https://github.com/vindipierro/nospeaker
+git clone https://github.com/os6/nospeaker
 cd nospeaker
 ./build.sh
 ./nospeaker
@@ -74,13 +72,6 @@ cd nospeaker
 ```
 
 In `--touch` mode, slide left/right for pitch, up/down for vibrato, and vary finger contact for volume. No click is needed. Lift your finger to stop the sound; touch again to resume. There is no demo or time limit. Press Ctrl-C to exit. The original demo retains its timed instrument segment. `--touch` works with `--external`, but cannot be combined with `--sweep` or spoken text.
-
-To replace an existing local installation after building this fork:
-
-```sh
-mkdir -p ~/.local/bin
-install -m 755 ./nospeaker ~/.local/bin/nospeaker
-```
 
 ## 04 / needs
 
