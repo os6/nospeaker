@@ -64,11 +64,14 @@ cd nospeaker
 ./nospeaker "hello there"            say anything
 ./nospeaker --voice Daniel "hello"   in another macOS voice
 ./nospeaker --sweep                  a rising tone, 100 Hz to 4 kHz
+./nospeaker --file "song.mp3"         play a local audio file
 
 --dark                               white on black
 --plain                              no visuals, plain text
 --external                           play through an external Magic Trackpad
 ```
+
+`--file` reads local audio using macOS AVFoundation and Accelerate, with no additional dependencies. Common formats include WAV, MP3, M4A, AIFF and supported FLAC files. Quote paths containing spaces, or drag a file from Finder into Terminal after typing `./nospeaker --file `. The audio is analysed before playback; press Ctrl-C to stop. Only the strongest frequencies in the motor’s usable band are reproduced, so music will sound approximate rather than like a normal speaker. The original file is not modified.
 
 ## 04 / needs
 
