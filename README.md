@@ -64,11 +64,14 @@ cd nospeaker
 ./nospeaker "hello there"            say anything
 ./nospeaker --voice Daniel "hello"   in another macOS voice
 ./nospeaker --sweep                  a rising tone, 100 Hz to 4 kHz
+./nospeaker --touch                  play the trackpad until Ctrl-C
 
 --dark                               white on black
 --plain                              no visuals, plain text
 --external                           play through an external Magic Trackpad
 ```
+
+In `--touch` mode, slide left/right for pitch, up/down for vibrato, and vary finger contact for volume. No click is needed. Lift your finger to stop the sound; touch again to resume. There is no demo or time limit. Press Ctrl-C to exit. The original demo retains its timed instrument segment. `--touch` works with `--external`, but cannot be combined with `--sweep` or spoken text.
 
 ## 04 / needs
 
