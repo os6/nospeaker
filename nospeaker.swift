@@ -7,6 +7,7 @@
 //   nospeaker                      the show: about a minute and a half, in the terminal
 //   nospeaker "any words"          say something
 //   nospeaker --sweep              a rising tone from 100 Hz to 4 kHz
+//   nospeaker --touch              play the trackpad until Ctrl-C
 //   options                        --voice <name> (any voice from `say -v '?'`), --dark, --plain, --external
 //
 // How it talks: macOS's own voice (`say`) speaks the line into memory. Every 10 ms, linear prediction finds
@@ -698,19 +699,27 @@ func groove(bars: Int, rapBar: Int, rap: [Frame], rapText: String) {
 
 /// Touch to play: the trackpad as an instrument. Slide for pitch (snapped to the motor's cleanest notes, with a
 /// glide), move up for more vibrato, press with more of your finger for louder.
-func touchToPlay() {
-    guard startTouch() else { live { $0.touchMissed = true }; pause(1.5); return }
+func touchToPlay(continuous: Bool = false) {
+    guard startTouch() else {
+        if continuous {
+            if let motor { _ = actuatorClose?(motor) }
+            fail("Couldn't start touch tracking on the selected trackpad.")
+        }
+        live { $0.touchMissed = true }; pause(1.5); return
+    }
     defer { stopTouch() }
-    live { $0.touchWaitUntil = now() + 8 }
-    let waitEnd = now() + 8
-    while now() < waitEnd && !interrupted() && !contact.down { usleep(5000) }
-    guard contact.down else { live { $0.touchMissed = true }; pause(1.5); return }
+    if !continuous {
+        live { $0.touchWaitUntil = now() + 8 }
+        let waitEnd = now() + 8
+        while now() < waitEnd && !interrupted() && !contact.down { usleep(5000) }
+        guard contact.down else { live { $0.touchMissed = true }; pause(1.5); return }
+    }
     let endAt = now() + 12
-    live { $0.touchSeen = true; $0.touchEnds = endAt }
+    live { $0.touchSeen = !continuous; $0.touchEnds = endAt }
     let scale = ["G5", "A5", "B5", "C6", "E6", "F6", "G6", "A6", "B6", "C7"].map(hz)
     var current = scale[4]
     var lastDown = false, downAt = 0.0
-    while now() < endAt && !interrupted() {
+    while (continuous || now() < endAt) && !interrupted() {
         let c = contact
         live { $0.touchDown = c.down; if c.down { $0.touchX = Double(c.x); $0.touchY = Double(c.y) } }
         guard c.down else { lastDown = false; usleep(3000); continue }
@@ -1549,6 +1558,7 @@ if flag("--help") || flag("-h") {
       nospeaker                         the show (space skips a part, q goes to the end)
       nospeaker "any words"             just say something
       nospeaker --sweep                 a rising tone, 100 Hz to 4 kHz
+      nospeaker --touch                 play the trackpad until Ctrl-C
       --voice Daniel                    any voice from `say -v '?'`
       --dark                            white on black instead of black on white
       --plain                           no visuals
@@ -1567,17 +1577,31 @@ if let v = voiceName, !voiceExists(v) {
 applyTheme(light: !flag("--dark"))
 let plain = flag("--plain")
 let wantsSweep = flag("--sweep")
+let wantsTouch = flag("--touch")
 preferExternal = flag("--external")
 if let unknown = args.first(where: { $0.hasPrefix("-") }) { usageError("\"\(unknown)\" isn't an option.") }
 
-signal(SIGINT) { _ in requestEnd() }
+if wantsTouch && (wantsSweep || !args.isEmpty) {
+    usageError("--touch cannot be combined with --sweep or spoken text.")
+}
+
+if wantsTouch {
+    signal(SIGINT) { _ in stopRequested = true }
+} else {
+    signal(SIGINT) { _ in requestEnd() }
+}
 signal(SIGTERM) { _ in stopRequested = true }
 atexit { restoreTerminal() }
 
 motor = openMotor()
 motorPointer = Unmanaged.passUnretained(motor! as AnyObject).toOpaque()
 
-if wantsSweep || !args.isEmpty {
+if wantsTouch {
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+    print("TOUCH TO PLAY · slide left/right for pitch, up/down for vibrato.")
+    print("Glide lightly, no need to click. Ctrl-C to stop.")
+    touchToPlay(continuous: true)
+} else if wantsSweep || !args.isEmpty {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
     if wantsSweep { print("sweeping 100 Hz → 4 kHz…"); sweep(seconds: 5) }
     if !args.isEmpty {
