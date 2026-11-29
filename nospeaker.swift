@@ -7,6 +7,7 @@
 //   nospeaker                      the show: about a minute and a half, in the terminal
 //   nospeaker "any words"          say something
 //   nospeaker --sweep              a rising tone from 100 Hz to 4 kHz
+//   nospeaker --file <path>        play a local audio file
 //   options                        --voice <name> (any voice from `say -v '?'`), --dark, --plain, --external
 //
 // How it talks: macOS's own voice (`say`) speaks the line into memory. Every 10 ms, linear prediction finds
@@ -17,6 +18,7 @@
 // Private API: MultitouchSupport is undocumented and may change with any macOS update. The motor is never
 // driven past its normal maximum.
 
+import Accelerate
 import AVFoundation
 import CoreAudio
 import Darwin
@@ -1530,6 +1532,138 @@ func signOff(seconds: Int, actuations: Int) {
     print("")
 }
 
+// MARK: - Local audio playback
+
+struct LocalAudioFrame {
+    let tones: [(hz: Double, amp: Double)]
+    let rms: Double
+    let seconds: Double
+}
+
+enum LocalAudioError: LocalizedError {
+    case invalidFormat, empty, fftUnavailable
+    var errorDescription: String? {
+        switch self {
+        case .invalidFormat: return "This file's audio format isn't supported."
+        case .empty: return "The file contains no audio samples."
+        case .fftUnavailable: return "Couldn't initialize the audio analyser."
+        }
+    }
+}
+
+/// Decode with AVFoundation, downmix to mono and analyse overlapping windows at the native sample rate.
+/// Only the extracted tones and a small PCM window are retained, not the entire decoded file.
+func analyseLocalAudio(at url: URL) throws -> [LocalAudioFrame] {
+    let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+    let format = file.processingFormat
+    let rate = format.sampleRate
+    let channels = Int(format.channelCount)
+    guard rate.isFinite, rate >= 1000, rate <= 384000, channels > 0 else {
+        throw LocalAudioError.invalidFormat
+    }
+
+    let hopN = max(1, Int((rate * 0.020).rounded()))
+    let log2n = vDSP_Length(max(6, Int(log2(rate * 0.064).rounded())))
+    let n = 1 << Int(log2n)
+    let half = n / 2
+    guard let fft = vDSP_create_fftsetup(log2n, FFTRadix(kFFTRadix2)) else {
+        throw LocalAudioError.fftUnavailable
+    }
+    defer { vDSP_destroy_fftsetup(fft) }
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(hopN)) else {
+        throw LocalAudioError.invalidFormat
+    }
+
+    var window = [Float](repeating: 0, count: n)
+    vDSP_hann_window(&window, vDSP_Length(n), Int32(vDSP_HANN_NORM))
+    var samples = [Float](repeating: 0, count: n)
+    var real = [Float](repeating: 0, count: n)
+    var imag = [Float](repeating: 0, count: n)
+    var mags = [Float](repeating: 0, count: half)
+    let minBin = max(2, Int(ceil(170 * Double(n) / rate)))
+    let maxBin = min(half - 2, Int(floor(3200 * Double(n) / rate)))
+    guard minBin <= maxBin, hopN < n else { throw LocalAudioError.invalidFormat }
+    var frames: [LocalAudioFrame] = []
+
+    while !interrupted() && file.framePosition < file.length {
+        buffer.frameLength = 0
+        let requested = AVAudioFrameCount(min(Int64(hopN), file.length - file.framePosition))
+        try file.read(into: buffer, frameCount: requested)
+        let count = Int(buffer.frameLength)
+        if count == 0 { break }
+        guard let data = buffer.floatChannelData else { throw LocalAudioError.invalidFormat }
+
+        for i in 0..<(n - hopN) { samples[i] = samples[i + hopN] }
+        var sumSquares = 0.0
+        for i in 0..<hopN {
+            var sample: Float = 0
+            if i < count {
+                for channel in 0..<channels { sample += data[channel][i] / Float(channels) }
+                if !sample.isFinite { sample = 0 }
+                sumSquares += Double(sample) * Double(sample)
+            }
+            samples[n - hopN + i] = sample
+        }
+        let rms = sqrt(sumSquares / Double(count))
+        vDSP_vmul(samples, 1, window, 1, &real, 1, vDSP_Length(n))
+        vDSP_vclr(&imag, 1, vDSP_Length(n))
+        real.withUnsafeMutableBufferPointer { re in
+            imag.withUnsafeMutableBufferPointer { im in
+                var split = DSPSplitComplex(realp: re.baseAddress!, imagp: im.baseAddress!)
+                vDSP_fft_zip(fft, &split, 1, log2n, FFTDirection(FFT_FORWARD))
+                vDSP_zvabs(&split, 1, &mags, 1, vDSP_Length(half))
+            }
+        }
+
+        var peaks: [(hz: Double, amp: Double, score: Double)] = []
+        for k in minBin...maxBin {
+            let a = Double(mags[k - 1]), b = Double(mags[k]), c = Double(mags[k + 1])
+            guard b.isFinite, b > a, b >= c, b > 0 else { continue }
+            let curvature = a - 2 * b + c
+            let offset = abs(curvature) > 1e-9 ? max(-0.5, min(0.5, (a - c) / (2 * curvature))) : 0
+            let frequency = (Double(k) + offset) * rate / Double(n)
+            guard frequency >= 170, frequency <= 3200 else { continue }
+            let lowWeight = min(1.0, max(0.25, (frequency - 120) / 350))
+            let highWeight = min(1.0, max(0.25, 1 - (frequency - 2200) / 1400))
+            peaks.append((frequency, b, b * lowWeight * highWeight))
+        }
+        peaks.sort { $0.score > $1.score }
+        var tones: [(hz: Double, amp: Double)] = []
+        if let strongest = peaks.first {
+            for peak in peaks where peak.score >= strongest.score * 0.22 {
+                guard tones.allSatisfy({ abs($0.hz - peak.hz) >= 75 }) else { continue }
+                tones.append((peak.hz, peak.amp))
+                if tones.count == 3 { break }
+            }
+        }
+        frames.append(LocalAudioFrame(tones: tones, rms: rms, seconds: Double(count) / rate))
+    }
+    if frames.isEmpty && !interrupted() { throw LocalAudioError.empty }
+    return frames
+}
+
+/// Schedule frames against the absolute clock, preserving silence and the original duration.
+func playLocalAudio(_ frames: [LocalAudioFrame]) {
+    let peak = frames.map(\.rms).max() ?? 0
+    let start = mach_absolute_time()
+    var elapsed = 0.0
+    for frame in frames {
+        if interrupted() { break }
+        let end = elapsed + frame.seconds
+        let remaining = end - Double(mach_absolute_time() - start) / ticksPerSecond
+        let relative = frame.rms / max(peak, 1e-9)
+        if remaining > 0.002, relative >= 0.025, let primary = frame.tones.first {
+            let cycles = floor(remaining * primary.hz)
+            if cycles >= 1 {
+                let duration = cycles / primary.hz
+                play(frame.tones, ms: duration * 1000, level: Float(min(1, pow(relative, 0.45))))
+            }
+        }
+        elapsed = end
+        waitUntil(start + UInt64(elapsed * ticksPerSecond))
+    }
+}
+
 // MARK: - Main
 
 var args = Array(CommandLine.arguments.dropFirst())
@@ -1549,6 +1683,7 @@ if flag("--help") || flag("-h") {
       nospeaker                         the show (space skips a part, q goes to the end)
       nospeaker "any words"             just say something
       nospeaker --sweep                 a rising tone, 100 Hz to 4 kHz
+      nospeaker --file <path>           play a local audio file
       --voice Daniel                    any voice from `say -v '?'`
       --dark                            white on black instead of black on white
       --plain                           no visuals
@@ -1567,17 +1702,49 @@ if let v = voiceName, !voiceExists(v) {
 applyTheme(light: !flag("--dark"))
 let plain = flag("--plain")
 let wantsSweep = flag("--sweep")
+let localAudioPath = option("--file", example: "~/Music/song.mp3")
 preferExternal = flag("--external")
 if let unknown = args.first(where: { $0.hasPrefix("-") }) { usageError("\"\(unknown)\" isn't an option.") }
 
-signal(SIGINT) { _ in requestEnd() }
+if localAudioPath != nil && (wantsSweep || !args.isEmpty) {
+    usageError("--file cannot be combined with --sweep or spoken text.")
+}
+var localAudioURL: URL?
+if let path = localAudioPath {
+    let expanded = (path as NSString).expandingTildeInPath
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDirectory),
+          !isDirectory.boolValue, FileManager.default.isReadableFile(atPath: expanded) else {
+        fail("Not a readable audio file: \(path)", headline: "nospeaker couldn't open that file.")
+    }
+    localAudioURL = URL(fileURLWithPath: expanded)
+}
+
+if localAudioURL != nil {
+    signal(SIGINT) { _ in stopRequested = true }
+} else {
+    signal(SIGINT) { _ in requestEnd() }
+}
 signal(SIGTERM) { _ in stopRequested = true }
 atexit { restoreTerminal() }
 
 motor = openMotor()
 motorPointer = Unmanaged.passUnretained(motor! as AnyObject).toOpaque()
 
-if wantsSweep || !args.isEmpty {
+if let url = localAudioURL {
+    print("analysing audio: \(url.lastPathComponent)…")
+    do {
+        let frames = try analyseLocalAudio(at: url)
+        if !interrupted() {
+            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+            print("trackpad: “\(url.lastPathComponent)” · Ctrl-C to stop")
+            playLocalAudio(frames)
+        }
+    } catch {
+        if let motor { _ = actuatorClose?(motor) }
+        fail(error.localizedDescription, headline: "nospeaker couldn't decode that audio file.")
+    }
+} else if wantsSweep || !args.isEmpty {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
     if wantsSweep { print("sweeping 100 Hz → 4 kHz…"); sweep(seconds: 5) }
     if !args.isEmpty {
