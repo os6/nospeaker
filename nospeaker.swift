@@ -200,6 +200,10 @@ func play(_ tones: [(hz: Double, amp: Double)], ms: Double, level: Float) {
 /// The greeting follows the clock; the rest is the line.
 func greetingLine() -> String {
     let hour = Calendar.current.component(.hour, from: Date())
+    if turkish {
+        let hello = hour < 5 ? "Geç oldu." : hour < 12 ? "Günaydın." : hour < 17 ? "İyi günler." : hour < 22 ? "İyi akşamlar." : "Geç oldu."
+        return "\(hello) Ben senin trackpadinim. Hoparlörüm yok. Sana bir şey söylemek istiyordum."
+    }
     let hello = hour < 5 ? "You're up late." : hour < 12 ? "Good morning." : hour < 17 ? "Good afternoon." : hour < 22 ? "Good evening." : "You're up late."
     return "\(hello) I'm your trackpad. I don't have a speaker. I've been meaning to say something."
 }
@@ -295,6 +299,17 @@ struct Frame {
 let hop = 0.010
 let sampleRate = 16000.0
 var voiceName: String?
+/// --tr: Turkish lines, Turkish screen text and the Turkish voice (Yelda) unless --voice says otherwise.
+var turkish = false
+/// --rate: speaking rate for `say`, in words per minute (nil: the voice's own rate).
+var speechRate: Int?
+/// The English or the Turkish text, by the language chosen.
+func L(_ en: String, _ tr: String) -> String { turkish ? tr : en }
+/// What the voice actually says: Turkish voices read the English word "trackpad" letter by letter, so spell it as it's said.
+func spoken(_ text: String) -> String {
+    guard turkish else { return text }
+    return text.replacingOccurrences(of: "trackpad", with: "trekped", options: .caseInsensitive)
+}
 
 /// True if `say` has a voice by this name. (`say` quietly falls back to the default voice for unknown names.)
 func voiceExists(_ name: String) -> Bool {
@@ -317,7 +332,8 @@ func render(_ text: String) -> [Frame] {
     defer { try? FileManager.default.removeItem(at: url) }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-    p.arguments = ["-o", url.path, "--file-format=WAVE", "--data-format=LEF32@16000"] + (voiceName.map { ["-v", $0] } ?? []) + [text]
+    p.arguments = ["-o", url.path, "--file-format=WAVE", "--data-format=LEF32@16000"] + (voiceName.map { ["-v", $0] } ?? [])
+        + (speechRate.map { ["-r", String($0)] } ?? []) + [spoken(text)]
     do { try p.run() } catch { fail("It couldn't run macOS's voice (/usr/bin/say), which it needs to talk.") }
     p.waitUntilExit()
     guard p.terminationStatus == 0, let file = try? AVAudioFile(forReading: url),
@@ -758,8 +774,12 @@ func sparkle() {
 }
 
 /// Lines to try in Say anything, shown one at a time in the empty box. Tab types the one showing.
-let saySuggestions = ["can you hear me?", "please stop clicking me", "this is not a speaker", "nobody believes me",
-                      "i live under the glass", "hello from the trackpad"]
+var saySuggestions: [String] {
+    turkish ? ["beni duyuyor musun?", "lütfen bana tıklama", "ben hoparlör değilim", "kimse bana inanmıyor",
+               "camın altında yaşıyorum", "trackpadden selamlar"]
+            : ["can you hear me?", "please stop clicking me", "this is not a speaker", "nobody believes me",
+               "i live under the glass", "hello from the trackpad"]
+}
 func saySuggestion(at t: Double) -> String { saySuggestions[Int(t / 3) % saySuggestions.count] }
 
 /// Say anything: you type a line and the trackpad says it. Up to five lines; return on an empty line or esc
@@ -998,7 +1018,9 @@ func asciiBar(_ v: Double, width: Int) -> String {
 let silver: [UInt8] = [245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 255, 254, 253, 252, 251, 250, 249, 248, 247, 246]
 func shimmer(_ i: Int) -> UInt8 { silver[((i % silver.count) + silver.count) % silver.count] }
 
-let scrollText = "      ·  a90.com presents  NO SPEAKER  ·    the trackpad has no speaker. every sound you hear is its haptic motor, driven through MultitouchSupport, a private macOS framework.    range: 100 to 4000 vibrations per second.    voice: two formants, retriggered on every pitch beat.    thanks for listening.    a90.com    "
+var scrollText: String { turkish ? scrollTextTR : scrollTextEN }
+let scrollTextTR = "      ·  a90.com sunar  NO SPEAKER  ·    trackpadde hoparlör yok. duyduğun her ses onun titreşim motoru, MultitouchSupport adlı gizli bir macOS çerçevesiyle sürülüyor.    aralık: saniyede 100 ila 4000 titreşim.    ses: iki formant, her perde vuruşunda yeniden başlatılıyor.    dinlediğin için teşekkürler.    a90.com    "
+let scrollTextEN = "      ·  a90.com presents  NO SPEAKER  ·    the trackpad has no speaker. every sound you hear is its haptic motor, driven through MultitouchSupport, a private macOS framework.    range: 100 to 4000 vibrations per second.    voice: two formants, retriggered on every pitch beat.    thanks for listening.    a90.com    "
 
 // Screen memory owned by the render thread.
 var rollHistory = [Int](repeating: -1, count: 62)
@@ -1039,14 +1061,14 @@ func draw(_ cv: Canvas, _ s: LiveState, _ t: Double) {
     cv.text(1 + badge.count + 1, 21, s.partName, inkC, bold: true)
     let active = t - s.lastPlay < 0.08
     cv.text(24, 21, "motor", dimC)
-    cv.text(30, 21, active ? String(format: "%4.0f hz", s.hz) : "idle", active ? inkC : dimC, bold: active)
+    cv.text(30, 21, active ? String(format: "%4.0f hz", s.hz) : L("idle", "boşta"), active ? inkC : dimC, bold: active)
     cv.text(38, 21, asciiBar(active ? s.level : 0, width: 10), bodyC)
     if let muted = s.muted {
-        let chip = muted ? " SPEAKERS MUTED " : " SPEAKERS ON · MUTE "
+        let chip = muted ? L(" SPEAKERS MUTED ", " SES KAPALI ") : L(" SPEAKERS ON · MUTE ", " SES AÇIK · KAPAT ")
         let blink = !muted && Int(t * 2.5) % 2 == 0
         cv.text(79 - chip.count, 21, chip, blink ? inkC : paperC, bg: blink ? faintC : inkC, bold: true)
     }
-    cv.text(2, 22, "space skip · q end", faintC)
+    cv.text(2, 22, L("space skip · q end", "boşluk atla · q bitir"), faintC)
     // Scroller.
     let chars = Array(scrollText)
     for x in 0..<80 {
@@ -1062,28 +1084,28 @@ func drawSplash(_ cv: Canvas, _ s: LiveState, _ t: Double) {
         let d = dots(label, value, width: 56)
         cv.text(x + 2, y, d, midC); cv.text(x + 2 + d.count, y, value, inkC, bold: true)
     }
-    if done >= 1 { line(12, "loading the trackpad's haptics", mt != nil ? "ok" : "missing") }
-    if done >= 2 { line(13, preferExternal ? "connecting to the external trackpad" : motorBuiltIn ? "connecting to the built-in trackpad" : "connecting to the trackpad", "ready") }
+    if done >= 1 { line(12, L("loading the trackpad's haptics", "trackpad titreşimi yükleniyor"), mt != nil ? L("ok", "tamam") : L("missing", "yok")) }
+    if done >= 2 { line(13, preferExternal ? L("connecting to the external trackpad", "harici trackpade bağlanılıyor") : motorBuiltIn ? L("connecting to the built-in trackpad", "dahili trackpade bağlanılıyor") : L("connecting to the trackpad", "trackpade bağlanılıyor"), L("ready", "hazır")) }
     if done >= 2 {
         let total = max(1, s.stepTotal - 2), voices = max(0, min(total, done - 2))
         if voices < total {
             let width = 28, fill = Int(Double(width) * Double(voices) / Double(total))
             let barText = String(repeating: "=", count: max(0, fill - 1)) + (fill > 0 ? ">" : "") + String(repeating: " ", count: width - fill)
-            cv.text(x + 2, 14, "preparing the voice [\(barText)] \(voices)/\(total) " + ["|", "/", "-", "\\"][Int(t * 10) % 4], bodyC)
+            cv.text(x + 2, 14, L("preparing the voice", "ses hazırlanıyor") + " [\(barText)] \(voices)/\(total) " + ["|", "/", "-", "\\"][Int(t * 10) % 4], bodyC)
         } else {
-            line(14, "preparing the voice", "ready")
+            line(14, L("preparing the voice", "ses hazırlanıyor"), L("ready", "hazır"))
         }
     }
     drawProof(cv, s, t, y: 17)
-    cv.centered(19, "keep your hands off the trackpad until the end", dimC)
+    cv.centered(19, L("keep your hands off the trackpad until the end", "sonuna kadar trackpade dokunma"), dimC)
     let ready = s.stepTotal > 0 && done >= s.stepTotal
-    cv.centered(22, ready && s.muted != true ? "space to start anyway  ·  q end" : "space skip  ·  q end", dimC)
+    cv.centered(22, ready && s.muted != true ? L("space to start anyway  ·  q end", "yine de başlamak için boşluk  ·  q bitir") : L("space skip  ·  q end", "boşluk atla  ·  q bitir"), dimC)
 }
 
 /// The proof, as an inverted banner: muted, or a blinking reminder to mute.
 func drawProof(_ cv: Canvas, _ s: LiveState, _ t: Double, y: Int) {
     guard let muted = s.muted else { return }
-    let text = "   " + (muted ? "SPEAKERS MUTED  ·  EVERY SOUND YOU HEAR IS THE TRACKPAD" : "SPEAKERS ARE ON  ·  MUTE YOUR MAC FIRST") + "   "
+    let text = "   " + (muted ? L("SPEAKERS MUTED  ·  EVERY SOUND YOU HEAR IS THE TRACKPAD", "SES KAPALI  ·  DUYDUĞUN HER SES TRACKPADDEN") : L("SPEAKERS ARE ON  ·  MUTE YOUR MAC FIRST", "SES AÇIK  ·  ÖNCE MAC'İN SESİNİ KAPAT")) + "   "
     let blink = !muted && Int(t * 2.5) % 2 == 0
     cv.text((80 - text.count) / 2, y, text, blink ? inkC : paperC, bg: blink ? faintC : inkC, bold: true)
 }
@@ -1094,7 +1116,7 @@ func drawHeart(_ cv: Canvas, _ s: LiveState, _ t: Double) {
     let shades: [UInt8] = [236, 238, 240, 243, 246, 249, 252, 255]
     let color = shades[min(shades.count - 1, Int(pulse * Double(shades.count - 1) + 0.5))]
     for (y, row) in heartArt.enumerated() { cv.text(34, 11 + y, row, color, bold: pulse > 0.3) }
-    cv.centered(19, "waking up the motor", pulse > 0.3 ? inkC : dimC, bold: pulse > 0.3)
+    cv.centered(19, L("waking up the motor", "motor uyanıyor"), pulse > 0.3 ? inkC : dimC, bold: pulse > 0.3)
 }
 
 func xForHz(_ f: Double) -> Int { 3 + Int(log(max(100, min(4000, f)) / 100) / log(40) * 73) }
@@ -1145,7 +1167,7 @@ func meter(_ cv: Canvas, y: Int, label: String, value: Double, lo: Double, hi: D
 }
 
 func drawTalk(_ cv: Canvas, _ s: LiveState, _ t: Double) {
-    cv.text(6, 10, "▸ SPEAKING", inkC, bold: true)
+    cv.text(6, 10, L("▸ SPEAKING", "▸ KONUŞUYOR"), inkC, bold: true)
     drawCaption(cv, s, t, y: 11)
     let on = t - s.lastPlay < 0.08
     meter(cv, y: 14, label: "F0", value: on ? s.f0 : 0, lo: 60, hi: 260)
@@ -1164,7 +1186,7 @@ func drawTalk(_ cv: Canvas, _ s: LiveState, _ t: Double) {
         cv.put(x, 19, "-", faintC)
     }
     cv.text(3, 20, "100", dimC); cv.text(xForHz(1000) - 1, 20, "1k", dimC); cv.text(74, 20, "4k", dimC)
-    cv.text(25, 20, "two tones, one motor, no speaker", midC)
+    cv.text(25, 20, L("two tones, one motor, no speaker", "iki ton, bir motor, hoparlör yok"), midC)
 }
 
 func drawSing(_ cv: Canvas, _ s: LiveState, _ t: Double) {
@@ -1180,8 +1202,8 @@ func drawSing(_ cv: Canvas, _ s: LiveState, _ t: Double) {
     cv.text(70, 11, "»", inkC, bold: true)
     cv.text(72, 11, s.noteRow >= 0 ? s.noteName : "", inkC, bold: true)
     if s.noteRow >= 0 { cv.text(70, 12, String(format: "%4.0fhz", s.hz), midC) }
-    cv.centered(17, "an original hook in the motor's loudest, cleanest octave", bodyC)
-    cv.centered(18, "scoops · glides · vibrato", dimC)
+    cv.centered(17, L("an original hook in the motor's loudest, cleanest octave", "motorun en gür, en temiz oktavında özgün bir nakarat"), bodyC)
+    cv.centered(18, L("scoops · glides · vibrato", "kaydırmalar · glisando · vibrato"), dimC)
 }
 
 func drawBeat(_ cv: Canvas, _ s: LiveState, _ t: Double) {
@@ -1215,14 +1237,14 @@ func drawBeat(_ cv: Canvas, _ s: LiveState, _ t: Double) {
     if rapping {
         drawCaption(cv, s, t, y: 18)
     } else {
-        cv.centered(19, String(format: "%.0f bpm  ·  bar %d/%d  ·  kick, snare, hats and bass from one motor", s.bpm, s.bar + 1, s.bars), midC)
+        cv.centered(19, String(format: L("%.0f bpm  ·  bar %d/%d  ·  kick, snare, hats and bass from one motor", "%.0f bpm  ·  ölçü %d/%d  ·  davul, trampet, zil ve bas tek motordan"), s.bpm, s.bar + 1, s.bars), midC)
     }
 }
 
 func drawYourTurn(_ cv: Canvas, _ s: LiveState, _ t: Double) {
-    cv.centered(11, "Y O U R   T U R N", inkC, bold: true)
+    cv.centered(11, L("Y O U R   T U R N", "S I R A   S E N D E"), inkC, bold: true)
     drawCaption(cv, s, t, y: 14)
-    cv.centered(18, "in a moment you'll play it with your finger", midC)
+    cv.centered(18, L("in a moment you'll play it with your finger", "birazdan parmağınla çalacaksın"), midC)
 }
 
 func drawTouch(_ cv: Canvas, _ s: LiveState, _ t: Double) {
@@ -1240,20 +1262,20 @@ func drawTouch(_ cv: Canvas, _ s: LiveState, _ t: Double) {
     }
     let rx = 45
     if s.touchMissed {
-        cv.text(rx, 12, "no touch, skipping", dimC)
+        cv.text(rx, 12, L("no touch, skipping", "dokunma yok, geçiliyor"), dimC)
     } else if !s.touchSeen {
         let blink = Int(t * 3) % 2 == 0
-        cv.text(rx, 11, "▶ PUT A FINGER ON", blink ? inkC : midC, bold: true)
-        cv.text(rx, 12, "  THE TRACKPAD", blink ? inkC : midC, bold: true)
-        cv.text(rx, 14, "glide lightly, no need to click", midC)
-        cv.text(rx, 16, String(format: "waiting %.0fs", max(0, s.touchWaitUntil - t)), dimC)
+        cv.text(rx, 11, L("▶ PUT A FINGER ON", "▶ TRACKPADE BİR"), blink ? inkC : midC, bold: true)
+        cv.text(rx, 12, L("  THE TRACKPAD", "  PARMAK KOY"), blink ? inkC : midC, bold: true)
+        cv.text(rx, 14, L("glide lightly, no need to click", "hafifçe kaydır, tıklama"), midC)
+        cv.text(rx, 16, String(format: L("waiting %.0fs", "bekleniyor %.0fs"), max(0, s.touchWaitUntil - t)), dimC)
     } else {
-        cv.text(rx, 10, "TOUCH TO PLAY", inkC, bold: true)
-        cv.text(rx, 12, "slide left/right   pitch", bodyC)
-        cv.text(rx, 13, "move up            vibrato", bodyC)
-        cv.text(rx, 14, "glide lightly, don't click", dimC)
+        cv.text(rx, 10, L("TOUCH TO PLAY", "DOKUN VE ÇAL"), inkC, bold: true)
+        cv.text(rx, 12, L("slide left/right   pitch", "sağa/sola kaydır   perde"), bodyC)
+        cv.text(rx, 13, L("move up            vibrato", "yukarı çık         vibrato"), bodyC)
+        cv.text(rx, 14, L("glide lightly, don't click", "hafifçe kaydır, tıklama"), dimC)
         let on = s.touchDown && t - s.lastPlay < 0.08
-        cv.text(rx, 16, "note", dimC); cv.text(rx + 6, 16, on ? s.noteName : "-", inkC, bold: true)
+        cv.text(rx, 16, L("note", "nota"), dimC); cv.text(rx + 6, 16, on ? s.noteName : "-", inkC, bold: true)
         cv.text(rx + 12, 16, on ? String(format: "%4.0f hz", s.hz) : "", midC)
         cv.text(rx, 17, asciiBar(on ? s.level : 0, width: 22), bodyC)
         let left = max(0, s.touchEnds - t)
@@ -1263,8 +1285,8 @@ func drawTouch(_ cv: Canvas, _ s: LiveState, _ t: Double) {
 }
 
 func drawSay(_ cv: Canvas, _ s: LiveState, _ t: Double) {
-    cv.text(6, 10, "▸ SAY ANYTHING", inkC, bold: true)
-    cv.text(6, 11, "type something and press return. it'll say it.", midC)
+    cv.text(6, 10, L("▸ SAY ANYTHING", "▸ NE İSTERSEN SÖYLET"), inkC, bold: true)
+    cv.text(6, 11, L("type something and press return. it'll say it.", "bir şey yaz ve enter'a bas. o söylesin."), midC)
     // The input box.
     let w = 68, x0 = 6
     cv.text(x0, 12, "+" + String(repeating: "-", count: w - 2) + "+", s.inputActive ? bodyC : ruleC)
@@ -1276,53 +1298,54 @@ func drawSay(_ cv: Canvas, _ s: LiveState, _ t: Double) {
         cv.text(x0 + 2, 13, ">", midC)
         cv.text(x0 + 4, 13, shown + caret, inkC, bold: true)
         if s.inputText.isEmpty {
-            cv.text(x0 + 6, 13, "try: " + saySuggestion(at: t), dimC)
-            cv.text(x0 + w - 3 - 13, 13, "tab to use it", faintC)
+            cv.text(x0 + 6, 13, L("try: ", "dene: ") + saySuggestion(at: t), dimC)
+            let tabHint = L("tab to use it", "tab ile kullan")
+            cv.text(x0 + w - 3 - tabHint.count, 13, tabHint, faintC)
         }
     }
     switch s.sayStatus {
     case "preparing":
-        cv.text(6, 16, "preparing the voice " + ["|", "/", "-", "\\"][Int(t * 10) % 4], midC)
+        cv.text(6, 16, L("preparing the voice ", "ses hazırlanıyor ") + ["|", "/", "-", "\\"][Int(t * 10) % 4], midC)
     case "speaking":
         drawCaption(cv, s, t, y: 16)
     default:
-        if s.sayCount > 0 { cv.text(6, 16, "type another one, or finish below", midC) }
+        if s.sayCount > 0 { cv.text(6, 16, L("type another one, or finish below", "bir tane daha yaz ya da aşağıdan bitir"), midC) }
     }
-    let finish = "when you're done, press  ESC  to see the credits"
+    let finish = L("when you're done, press  ESC  to see the credits", "bitince jenerik için  ESC  tuşuna bas")
     cv.text(6, 19, finish, inkC, bold: true)
     if let r = finish.range(of: " ESC ") {
         cv.text(6 + finish.distance(from: finish.startIndex, to: r.lowerBound), 19, " ESC ", paperC, bg: inkC, bold: true)
     }
-    cv.text(6 + finish.count + 2, 19, "· return says it", dimC)
+    cv.text(6 + finish.count + 2, 19, L("· return says it", "· enter söyletir"), dimC)
 }
 
 func drawOutro(_ cv: Canvas, _ s: LiveState, _ t: Double) {
     let rows: [(String, String)] = [
-        ("code · sound · design", "a90"), ("web", "a90.com"),
-        ("speakers used", "0"), ("vibrations", NumberFormatter.localizedString(from: NSNumber(value: s.actuations), number: .decimal)),
-        ("runtime", String(format: "%.1f s", t - s.started)),
+        (L("code · sound · design", "kod · ses · tasarım"), "a90"), ("web", "a90.com"),
+        (L("speakers used", "kullanılan hoparlör"), "0"), (L("vibrations", "titreşim"), NumberFormatter.localizedString(from: NSNumber(value: s.actuations), number: .decimal)),
+        (L("runtime", "süre"), String(format: "%.1f s", t - s.started)),
     ]
-    cv.centered(10, "C R E D I T S", inkC, bold: true)
+    cv.centered(10, L("C R E D I T S", "J E N E R İ K"), inkC, bold: true)
     for (i, r) in rows.enumerated() {
         let d = dots(r.0, r.1, width: 52)
         cv.text(14, 12 + i, d, dimC)
         cv.text(14 + d.count, 12 + i, r.1, inkC, bold: true)
     }
     if s.waitingForKey {
-        let line = "follow @codycollier for more  ·  press  F  to open"
+        let line = L("follow @codycollier for more  ·  press  F  to open", "daha fazlası için @codycollier  ·  açmak için  F")
         let x = (80 - line.count) / 2
         cv.text(x, 18, line, inkC, bold: true)
         if let f = line.range(of: " F ") {
             cv.text(x + line.distance(from: line.startIndex, to: f.lowerBound), 18, " F ", paperC, bg: inkC, bold: true)
         }
         if t - s.followOpenedAt < 2.5 {
-            cv.centered(19, "opened x.com/codycollier in your browser", bodyC)
+            cv.centered(19, L("opened x.com/codycollier in your browser", "x.com/codycollier tarayıcıda açıldı"), bodyC)
         } else {
             let blink = Int(t * 2) % 2 == 0
-            cv.centered(19, "any other key exits", blink ? midC : dimC)
+            cv.centered(19, L("any other key exits", "başka bir tuş çıkar"), blink ? midC : dimC)
         }
     } else {
-        cv.centered(19, "thanks for listening", dimC)
+        cv.centered(19, L("thanks for listening", "dinlediğin için teşekkürler"), dimC)
     }
 }
 
@@ -1397,6 +1420,15 @@ func startKeys() {
                 } else if (32...126).contains(c) {
                     let ch = Character(UnicodeScalar(c))
                     live { if $0.inputText.count < 70 { $0.inputText.append(ch) } }
+                } else if c >= 0xC2 && c <= 0xF4 {
+                    // A letter beyond ASCII (ş, ğ, ü, ı, ö, ç…): read the rest of its UTF-8 bytes.
+                    var bytes = [c]
+                    let more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1
+                    var b: UInt8 = 0
+                    for _ in 0..<more { if waitForInput(ms: 30), read(STDIN_FILENO, &b, 1) == 1 { bytes.append(b) } }
+                    if let s = String(bytes: bytes, encoding: .utf8), let ch = s.first {
+                        live { if $0.inputText.count < 70 { $0.inputText.append(ch) } }
+                    }
                 }
                 continue
             }
@@ -1439,12 +1471,13 @@ func show(visuals: Bool) {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
 
     // 1. Intro: what's about to happen, while the voice is prepared (a real loading bar).
-    enter(.intro, 1, "LOADING")
-    say("a90.com presents NO SPEAKER. Your trackpad doesn't have one. In a moment it's going to talk.")
+    enter(.intro, 1, L("LOADING", "YÜKLENİYOR"))
+    say(L("a90.com presents NO SPEAKER. Your trackpad doesn't have one. In a moment it's going to talk.",
+          "a90.com sunar: NO SPEAKER. Trackpadinde hoparlör yok. Birazdan konuşacak."))
     let introStart = now()
-    let rapLine = "No speaker. No wires. Just a motor and a beat."
-    let turnLine = "Your turn. Be gentle."
-    let byeLine = "Okay. Back to clicking."
+    let rapLine = L("No speaker. No wires. Just a motor and a beat.", "Hoparlör yok. Kablo yok. Sadece motor ve ritim.")
+    let turnLine = L("Your turn. Be gentle.", "Sıra sende. Nazik ol.")
+    let byeLine = L("Okay. Back to clicking.", "Tamam. Tıklamaya devam.")
     let greeting = greetingLine()
     let phrases = [greeting, rapLine, turnLine, byeLine]
     let steps = 2 + phrases.count
@@ -1471,29 +1504,29 @@ func show(visuals: Bool) {
     }
 
     // 2. It wakes up: a heartbeat, no words yet.
-    if !stopRequested && !jumpToCredits { enter(.heart, 2, "WAKING UP"); pause(0.3); heartbeat() }
+    if !stopRequested && !jumpToCredits { enter(.heart, 2, L("WAKING UP", "UYANIYOR")); pause(0.3); heartbeat() }
     // 3. Its first words: hello, who it is, what it knows (the reveal).
-    if !stopRequested && !jumpToCredits { enter(.talk, 3, "FIRST WORDS"); say("“\(greeting)”"); pause(0.4); talk(voices[greeting]!, text: greeting); pause(0.9) }
+    if !stopRequested && !jumpToCredits { enter(.talk, 3, L("FIRST WORDS", "İLK SÖZLER")); say("“\(greeting)”"); pause(0.4); talk(voices[greeting]!, text: greeting); pause(0.9) }
     // 4. How: the sweep.
-    if !stopRequested && !jumpToCredits { enter(.sweep, 4, "SWEEP"); say("sweep 100 Hz → 4 kHz"); pause(0.3); sweep(); pause(0.4) }
+    if !stopRequested && !jumpToCredits { enter(.sweep, 4, L("SWEEP", "TARAMA")); say("sweep 100 Hz → 4 kHz"); pause(0.3); sweep(); pause(0.4) }
     // 5. Melody.
-    if !stopRequested && !jumpToCredits { enter(.sing, 5, "MELODY"); say("♪ melody"); pause(0.4); sing(); pause(0.5) }
+    if !stopRequested && !jumpToCredits { enter(.sing, 5, L("MELODY", "MELODİ")); say(L("♪ melody", "♪ melodi")); pause(0.4); sing(); pause(0.5) }
     // 6. Beat, then the rap over it.
     if !stopRequested && !jumpToCredits {
-        enter(.beat, 6, "BEAT"); say("beat · then rap: “\(rapLine)”")
+        enter(.beat, 6, L("BEAT", "RİTİM")); say(L("beat · then rap: ", "ritim · sonra rap: ") + "“\(rapLine)”")
         groove(bars: 4, rapBar: 2, rap: voices[rapLine]!, rapText: rapLine); pause(0.5)
     }
     // 7. Your turn.
-    if !stopRequested && !jumpToCredits { enter(.yourTurn, 7, "YOUR TURN"); say("“\(turnLine)”"); pause(0.3); talk(voices[turnLine]!, text: turnLine); pause(0.4) }
+    if !stopRequested && !jumpToCredits { enter(.yourTurn, 7, L("YOUR TURN", "SIRA SENDE")); say("“\(turnLine)”"); pause(0.3); talk(voices[turnLine]!, text: turnLine); pause(0.4) }
     // 8. Touch to play.
-    if !stopRequested && !jumpToCredits { enter(.touch, 8, "TOUCH TO PLAY"); say("touch the trackpad: slide for pitch (12 s)"); touchToPlay() }
+    if !stopRequested && !jumpToCredits { enter(.touch, 8, L("TOUCH TO PLAY", "DOKUN VE ÇAL")); say(L("touch the trackpad: slide for pitch (12 s)", "trackpade dokun: perde için kaydır (12 sn)")); touchToPlay() }
     // 9. Say anything (only with the screen: it needs typing).
-    if !stopRequested && !jumpToCredits && visuals { enter(.say, 9, "SAY ANYTHING"); sayAnything() }
+    if !stopRequested && !jumpToCredits && visuals { enter(.say, 9, L("SAY ANYTHING", "SEN YAZ")); sayAnything() }
     // 10. Outro.
     if !stopRequested {
         jumpToCredits = false
         inCredits = true
-        enter(.outro, 10, "OUTRO")
+        enter(.outro, 10, L("OUTRO", "KAPANIŞ"))
         talk(voices[byeLine] ?? render(byeLine), text: byeLine)
         live { $0.scene = .outro }
         sparkle()
@@ -1523,10 +1556,11 @@ func signOff(seconds: Int, actuations: Int) {
     let lockup = logoLockup()
     for (i, line) in lockup.enumerated() { print("  " + (i < asciiLogo.count ? "\(esc)1m" : "\(esc)2m") + line + "\(esc)0m") }
     print("")
-    print("  \(esc)1m\(seconds / 60):" + String(format: "%02d", seconds % 60) + "\(esc)0m  ·  \(esc)1m\(vibrations)\(esc)0m vibrations  ·  \(esc)1m0\(esc)0m speakers used")
-    print("  more        \(esc)1mx.com/codycollier\(esc)0m")
-    print("  play again  \(esc)2m\(me)\(esc)0m")
-    print("  say a line  \(esc)2m\(me) \"hello there\"\(esc)0m")
+    print("  \(esc)1m\(seconds / 60):" + String(format: "%02d", seconds % 60) + "\(esc)0m  ·  \(esc)1m\(vibrations)\(esc)0m " + L("vibrations", "titreşim") + "  ·  \(esc)1m0\(esc)0m " + L("speakers used", "hoparlör kullanıldı"))
+    let tr = turkish ? " --tr" : ""
+    print("  " + L("more        ", "daha fazlası ") + "\(esc)1mx.com/codycollier\(esc)0m")
+    print("  " + L("play again  ", "tekrar oynat ") + "\(esc)2m\(me)\(tr)\(esc)0m")
+    print("  " + L("say a line  ", "bir şey söylet ") + "\(esc)2m\(me)\(tr) " + L("\"hello there\"", "\"merhaba\"") + "\(esc)0m")
     print("")
 }
 
@@ -1550,6 +1584,8 @@ if flag("--help") || flag("-h") {
       nospeaker "any words"             just say something
       nospeaker --sweep                 a rising tone, 100 Hz to 4 kHz
       --voice Daniel                    any voice from `say -v '?'`
+      --tr                              in Turkish (voice: Yelda)
+      --rate 150                        speaking rate, words per minute (slower can be clearer)
       --dark                            white on black instead of black on white
       --plain                           no visuals
       --external                        play through an external Magic Trackpad
@@ -1561,6 +1597,18 @@ if flag("--help") || flag("-h") {
 }
 
 voiceName = option("--voice", example: "Daniel")
+turkish = flag("--tr")
+if turkish && voiceName == nil {
+    voiceName = "Yelda"
+    if !voiceExists("Yelda") {
+        fail("--tr needs macOS's Turkish voice, Yelda. Add it in System Settings > Accessibility > Spoken Content > System Voice > Manage Voices, then try again.",
+             headline: "nospeaker can't find the Turkish voice.", code: 64)
+    }
+}
+if let r = option("--rate", example: "150") {
+    guard let n = Int(r), (60...400).contains(n) else { usageError("--rate needs words per minute between 60 and 400, like: --rate 150") }
+    speechRate = n
+}
 if let v = voiceName, !voiceExists(v) {
     fail("There's no voice called \"\(v)\" on this Mac.\nList the voices you have with: say -v '?'", headline: "nospeaker can't use that voice.", code: 64)
 }
