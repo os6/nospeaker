@@ -68,6 +68,8 @@ cd nospeaker
 --dark                               white on black
 --plain                              no visuals, plain text
 --external                           play through an external Magic Trackpad
+--tr                                 in Turkish: the show, the screen and the voice (Yelda)
+--rate 150                           speaking rate in words per minute; slower can be clearer
 ```
 
 ## 04 / needs
