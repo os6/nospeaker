@@ -64,6 +64,7 @@ cd nospeaker
 ./nospeaker "hello there"            say anything
 ./nospeaker --voice Daniel "hello"   in another macOS voice
 ./nospeaker --sweep                  a rising tone, 100 Hz to 4 kHz
+./nospeaker --tone 100               hold one note, 30 to 4000 Hz (--seconds 5, up to 30)
 
 --dark                               white on black
 --plain                              no visuals, plain text

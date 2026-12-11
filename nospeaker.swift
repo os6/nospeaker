@@ -7,6 +7,7 @@
 //   nospeaker                      the show: about a minute and a half, in the terminal
 //   nospeaker "any words"          say something
 //   nospeaker --sweep              a rising tone from 100 Hz to 4 kHz
+//   nospeaker --tone 100           hold one note (30 to 4000 Hz) for 3 seconds, or --seconds (up to 30)
 //   options                        --voice <name> (any voice from `say -v '?'`), --dark, --plain, --external
 //
 // How it talks: macOS's own voice (`say`) speaks the line into memory. Every 10 ms, linear prediction finds
@@ -525,6 +526,18 @@ func thump(_ amp: Double) {
 func heartbeat() {
     for _ in 0..<2 where !interrupted() {
         thump(1); pause(0.17); thump(0.7); pause(0.75)
+    }
+}
+
+/// --tone: holds one note, played the same way as the sweep (whole cycles, about 20 ms at a time).
+func tone(_ f: Double, seconds: Double) {
+    let start = mach_absolute_time()
+    let seg = max(1, (0.02 * f).rounded()) / f
+    var t = 0.0
+    while t < seconds && !interrupted() {
+        play([(f, 1)], ms: seg * 1000, level: 1)
+        t += seg
+        waitUntil(start + UInt64(t * ticksPerSecond))
     }
 }
 
@@ -1549,6 +1562,8 @@ if flag("--help") || flag("-h") {
       nospeaker                         the show (space skips a part, q goes to the end)
       nospeaker "any words"             just say something
       nospeaker --sweep                 a rising tone, 100 Hz to 4 kHz
+      nospeaker --tone 100              hold one note (30 to 4000 Hz) for 3 seconds
+      --seconds 5                       how long --tone holds (up to 30)
       --voice Daniel                    any voice from `say -v '?'`
       --dark                            white on black instead of black on white
       --plain                           no visuals
@@ -1568,6 +1583,17 @@ applyTheme(light: !flag("--dark"))
 let plain = flag("--plain")
 let wantsSweep = flag("--sweep")
 preferExternal = flag("--external")
+var toneHz: Double?
+if let v = option("--tone", example: "100") {
+    guard let hz = Double(v), (30...4000).contains(hz) else { usageError("--tone is a frequency from 30 to 4000 Hz, like: --tone 100") }
+    toneHz = hz
+}
+var toneSeconds = 3.0
+if let v = option("--seconds", example: "5") {
+    guard let s = Double(v), s > 0, s <= 30 else { usageError("--seconds is from 0 to 30, like: --seconds 5") }
+    guard toneHz != nil else { usageError("--seconds goes with --tone, like: --tone 100 --seconds 5") }
+    toneSeconds = s
+}
 if let unknown = args.first(where: { $0.hasPrefix("-") }) { usageError("\"\(unknown)\" isn't an option.") }
 
 signal(SIGINT) { _ in requestEnd() }
@@ -1577,8 +1603,12 @@ atexit { restoreTerminal() }
 motor = openMotor()
 motorPointer = Unmanaged.passUnretained(motor! as AnyObject).toOpaque()
 
-if wantsSweep || !args.isEmpty {
+if wantsSweep || toneHz != nil || !args.isEmpty {
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0)
+    if let hz = toneHz {
+        print("holding \(String(format: "%g", hz)) Hz for \(String(format: "%g", toneSeconds)) s…")
+        tone(hz, seconds: toneSeconds)
+    }
     if wantsSweep { print("sweeping 100 Hz → 4 kHz…"); sweep(seconds: 5) }
     if !args.isEmpty {
         let text = args.joined(separator: " ")
